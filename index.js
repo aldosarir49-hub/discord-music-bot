@@ -11,23 +11,40 @@ const client = new Client({
   ],
 });
 
+const lavalinkHost = (process.env.LAVALINK_HOST || '')
+  .trim()
+  .replace(/^(wss?:\/\/|https?:\/\/)/i, '')
+  .replace(/\/+$/, '');
+const lavalinkPort = (process.env.LAVALINK_PORT || '443').trim();
+const lavalinkPassword = (process.env.LAVALINK_PASSWORD || '').trim();
+const lavalinkSecure =
+  (process.env.LAVALINK_SECURE || 'true').trim().toLowerCase() === 'true';
+
 const nodes = [
   {
     name: 'railway-lavalink',
-    url: `${process.env.LAVALINK_HOST}:${process.env.LAVALINK_PORT}`,
-    auth: process.env.LAVALINK_PASSWORD,
-    secure: process.env.LAVALINK_SECURE === 'true',
+    url: `${lavalinkHost}:${lavalinkPort}`,
+    auth: lavalinkPassword,
+    secure: lavalinkSecure,
   },
 ];
 
 const shoukaku = new Shoukaku(new Connectors.DiscordJS(client), nodes);
 const queues = new Map();
 
-shoukaku.on('error', (name, error) => console.error(`[Lavalink ${name}] Error:`, error));
-shoukaku.on('ready', (name) => console.log(`[Lavalink ${name}] Ready and connected!`));
-shoukaku.on('close', (name, code, reason) => console.log(`[Lavalink ${name}] Closed (${code}): ${reason}`));
+shoukaku.on('error', (name, error) => {
+  console.error(`[Lavalink ${name}] Error:`, error);
+});
 
-client.once('ready', () => {
+shoukaku.on('ready', (name) => {
+  console.log(`[Lavalink ${name}] Ready and connected!`);
+});
+
+shoukaku.on('close', (name, code, reason) => {
+  console.log(`[Lavalink ${name}] Closed (${code}): ${reason || ''}`);
+});
+
+client.once('clientReady', () => {
   console.log(`Logged in as ${client.user.tag}!`);
 });
 
@@ -39,13 +56,19 @@ client.on('messageCreate', async (message) => {
   // أمر التشغيل: ش <اسم الأغنية أو الرابط>
   if (content.startsWith('ش ')) {
     const query = content.slice(2).trim();
-    if (!query) return message.reply('اكتب اسم الأغنية أو الرابط بعد `ش `');
+    if (!query) {
+      return message.reply('اكتب اسم الأغنية أو الرابط بعد `ش`.');
+    }
 
     const voiceChannel = message.member?.voice?.channel;
-    if (!voiceChannel) return message.reply('ادخل روم صوتي أولاً!');
+    if (!voiceChannel) {
+      return message.reply('ادخل روم صوتي أولاً!');
+    }
 
     const node = shoukaku.options.nodeResolver(shoukaku.nodes);
-    if (!node) return message.reply('خادم الصوت (Lavalink) غير متصل حالياً، جرب بعد شوي.');
+    if (!node) {
+      return message.reply('خادم الصوت (Lavalink) غير متصل حالياً، جرب بعد شوي.');
+    }
 
     try {
       const search = query.startsWith('http') ? query : `ytsearch:${query}`;
@@ -55,11 +78,16 @@ client.on('messageCreate', async (message) => {
         return message.reply('ما لقيت نتائج للبحث.');
       }
 
-      const track = result.loadType === 'playlist'
-        ? result.data.tracks[0]
-        : (Array.isArray(result.data) ? result.data[0] : result.data);
+      const track =
+        result.loadType === 'playlist'
+          ? result.data.tracks[0]
+          : Array.isArray(result.data)
+            ? result.data[0]
+            : result.data;
 
-      if (!track) return message.reply('تعذر تحميل المقطع.');
+      if (!track) {
+        return message.reply('تعذر تحميل المقطع.');
+      }
 
       let player = shoukaku.players.get(message.guild.id);
       if (!player) {
@@ -95,14 +123,16 @@ client.on('messageCreate', async (message) => {
       }
     } catch (err) {
       console.error('Play error:', err);
-      return message.reply('صار خطأ أثناء التشغيل.');
+      return message.reply('صار خطأ أثناء التشغيل، تأكدي من صلاحيات البوت أو جربي أغنية ثانية.');
     }
   }
 
   // أمر الإيقاف والخروج
   if (content === 'وقف' || content === 'اطلع') {
     const player = shoukaku.players.get(message.guild.id);
-    if (!player) return message.reply('البوت مو داخل روم صوتي.');
+    if (!player) {
+      return message.reply('البوت مو داخل روم صوتي.');
+    }
     queues.delete(message.guild.id);
     await shoukaku.leaveVoiceChannel(message.guild.id);
     return message.reply('تم الإيقاف والخروج.');
@@ -111,7 +141,9 @@ client.on('messageCreate', async (message) => {
   // أمر التخطي
   if (content === 'تخطي' || content === 'س') {
     const player = shoukaku.players.get(message.guild.id);
-    if (!player) return message.reply('ما فيه شيء شغال حالياً.');
+    if (!player) {
+      return message.reply('ما فيه شيء شغال حالياً.');
+    }
     await player.stopTrack();
     return message.reply('تم التخطي.');
   }
