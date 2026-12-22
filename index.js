@@ -12,10 +12,10 @@ const client = new Client({
 });
 
 const lavalinkHost = (process.env.LAVALINK_HOST || '')
-  .trim()
+  .replace(/\s+/g, '')
   .replace(/^(wss?:\/\/|https?:\/\/)/i, '')
   .replace(/\/+$/, '');
-const lavalinkPort = (process.env.LAVALINK_PORT || '443').trim();
+const lavalinkPort = (process.env.LAVALINK_PORT || '443').replace(/\s+/g, '');
 const lavalinkPassword = (process.env.LAVALINK_PASSWORD || '').trim();
 const lavalinkSecure =
   (process.env.LAVALINK_SECURE || 'true').trim().toLowerCase() === 'true';
@@ -28,6 +28,8 @@ const nodes = [
     secure: lavalinkSecure,
   },
 ];
+
+console.log('Lavalink nodes:', JSON.stringify(nodes));
 
 const shoukaku = new Shoukaku(new Connectors.DiscordJS(client), nodes);
 const queues = new Map();
