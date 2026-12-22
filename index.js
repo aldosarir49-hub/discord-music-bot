@@ -6,9 +6,10 @@ const {
   createAudioResource,
   AudioPlayerStatus,
   VoiceConnectionStatus,
-  entersState
+  entersState,
 } = require('@discordjs/voice');
 const play = require('play-dl');
+const ffmpegPath = require('ffmpeg-static');
 
 const PREFIX = 'ش';
 
@@ -17,11 +18,55 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildVoiceStates
-  ]
+    GatewayIntentBits.GuildVoiceStates,
+  ],
 });
 
 const player = createAudioPlayer();
+const queues = new Map();
+
+function attachVoiceDiagnostics(connection, guildId) {
+  connection.on('stateChange', (oldState, newState) => {
+    console.log(`[VOICE ${guildId}] ${oldState.status} -> ${newState.status}`);
+  });
+
+  connection.on('error', (err) => {
+    console.error(`[VOICE ERROR ${guildId}]`, err);
+  });
+}
+
+async function playNext(guildId) {
+  const queue = queues.get(guildId);
+  if (!queue) return;
+
+  const nextTrack = queue.tracks.shift();
+  if (!nextTrack) {
+    queue.playing = false;
+    return;
+  }
+
+  queue.playing = true;
+
+  try {
+    const stream = await play.stream(nextTrack.url, {
+      discordPlayerCompatibility: true,
+    });
+
+    const resource = createAudioResource(stream.stream, {
+      inputType: stream.type,
+      inlineVolume: true,
+    });
+
+    player.play(resource);
+    queue.textChannel.send(`جاري التشغيل: **${nextTrack.title}**`).catch(() => {});
+  } catch (err) {
+    console.error(`[STREAM ERROR ${guildId}]`, err);
+    queue.textChannel
+      .send('صار خطأ أثناء محاولة التشغيل، تأكدي من صلاحيات البوت أو جربي أغنية ثانية.')
+      .catch(() => {});
+    playNext(guildId);
+  }
+}
 
 client.once('ready', () => {
   console.log(`Bot is online as ${client.user.tag}`);
@@ -31,55 +76,81 @@ client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
   if (!message.content.startsWith(PREFIX)) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
-  const query = args.join(' ');
-
-  if (!query) {
-    return message.reply('اكتبي اسم الأغنية بعد حرف **ش**، مثال: `ش اسم الأغنية`');
-  }
+  const query = message.content.slice(PREFIX.length).trim();
+  if (!query) return;
 
   const voiceChannel = message.member?.voice?.channel;
   if (!voiceChannel) {
-    return message.reply('ادخلي روم صوتي أولاً عشان أدخل معك!');
+    return message.reply('ادخلي روم صوتي أولاً ثم أرسلي الأمر.');
   }
 
+  let track = null;
   try {
+    if (play.yt_validate(query) === 'video') {
+      const info = await play.video_info(query);
+      track = { title: info.video_details.title, url: info.video_details.url };
+    } else {
+      const results = await play.search(query, { limit: 1 });
+      if (!results.length) {
+        return message.reply('ما لقيت نتيجة مناسبة.');
+      }
+      track = { title: results[0].title, url: results[0].url };
+    }
+  } catch (err) {
+    console.error('[SEARCH ERROR]', err);
+    return message.reply('صار خطأ أثناء البحث عن المقطع.');
+  }
+
+  const guildId = message.guild.id;
+  let queue = queues.get(guildId);
+
+  if (!queue) {
     const connection = joinVoiceChannel({
       channelId: voiceChannel.id,
       guildId: message.guild.id,
       adapterCreator: message.guild.voiceAdapterCreator,
-      selfDeaf: true
+      selfDeaf: true,
     });
 
-    await entersState(connection, VoiceConnectionStatus.Ready, 15000);
+    attachVoiceDiagnostics(connection, guildId);
 
-    const searchResults = await play.search(query, { limit: 1 });
-    if (!searchResults.length) {
-      return message.reply('ما لقيت نتائج لها، جربي اسم ثاني.');
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    } catch (err) {
+      console.error(`[HANDSHAKE TIMEOUT ${guildId}]`, err);
+      connection.destroy();
+      return message.reply('صار خطأ أثناء محاولة التشغيل، تأكدي من صلاحيات البوت أو جربي أغنية ثانية.');
     }
 
-    const song = searchResults[0];
-    const stream = await play.stream(song.url);
-    const resource = createAudioResource(stream.stream, {
-      inputType: stream.type
-    });
-
-    player.play(resource);
     connection.subscribe(player);
 
-    message.reply(`جاري التشغيل: **${song.title}**`);
-  } catch (err) {
-    console.error(err);
-    message.reply('صار خطأ أثناء محاولة التشغيل، تأكدي من صلاحيات البوت أو جربي أغنية ثانية.');
+    queue = {
+      connection,
+      textChannel: message.channel,
+      tracks: [],
+      playing: false,
+    };
+    queues.set(guildId, queue);
+
+    player.on(AudioPlayerStatus.Idle, () => {
+      playNext(guildId);
+    });
+
+    player.on('error', (err) => {
+      console.error(`[PLAYER ERROR ${guildId}]`, err);
+      playNext(guildId);
+    });
+  } else {
+    queue.textChannel = message.channel;
   }
-});
 
-player.on(AudioPlayerStatus.Idle, () => {
-  // البوت يبقى داخل الروم 24 ساعة حتى بعد انتهاء الأغنية
-});
+  queue.tracks.push(track);
 
-player.on('error', (error) => {
-  console.error('Audio Player Error:', error);
+  if (!queue.playing) {
+    await playNext(guildId);
+  } else {
+    message.reply(`تمت إضافة **${track.title}** إلى القائمة.`);
+  }
 });
 
 client.login(process.env.DISCORD_TOKEN);
