@@ -20,10 +20,13 @@ const lavalinkPassword = (process.env.LAVALINK_PASSWORD || '').trim();
 const lavalinkSecure =
   (process.env.LAVALINK_SECURE || 'true').trim().toLowerCase() === 'true';
 
+const cleanPort =
+  lavalinkSecure && lavalinkPort === '443' ? '' : `:${lavalinkPort}`;
+
 const nodes = [
   {
     name: 'railway-lavalink',
-    url: `${lavalinkHost}:${lavalinkPort}`,
+    url: `${lavalinkHost}${cleanPort}`,
     auth: lavalinkPassword,
     secure: lavalinkSecure,
   },
